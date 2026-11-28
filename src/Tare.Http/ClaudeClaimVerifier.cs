@@ -91,8 +91,8 @@ namespace Tare.Http;
 /// be settled before anything could were settled there rather than here. The synchronous
 /// <c>Analyzer.Analyze</c> did not move - the async entry point stands beside it, so nothing
 /// that was not asking for a verifier became async. A claim is paired with a citation only when
-/// the URL sits inside that claim's own sentence, which is the pairing the document itself
-/// asserted. And a verdict that reaches a report does so as
+/// the URL sits inside that claim's own sentence, directly or through a footnote marker that
+/// resolves to it, which is the pairing the document itself asserted. And a verdict that reaches a report does so as
 /// <see cref="RuleIds.UnsupportedCitation"/>, below the deterministic warnings. What has not
 /// changed is the division: this answers the question, and what an answer costs an author is
 /// not its call.

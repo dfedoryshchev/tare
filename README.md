@@ -188,6 +188,13 @@ closes that gap: for each specific claim that cites a URL inside its own sentenc
 fetched and a single bounded model call is asked what that text does with the claim -
 supported, contradicted, overstated, or unknown. Only the middle two produce a finding.
 
+A footnote counts as a URL in the sentence. A `[^id]` marker with a `[^id]:` definition, or a
+numbered `[n]` with a `[n]:` or `[n] ` entry in a reference list, resolves to the first URL on
+the definition's line, and that URL gets the same fetch filter and the same single call as an
+inline one. The finding lands on the marker in the claim's sentence, not on the reference list,
+and a definition line is never read as a claim. A marker with no definition, or a definition
+with no URL, is left as a grounding signal and nothing is fetched.
+
 It is bring-your-own-key and needs `ANTHROPIC_API_KEY`. Without one, nothing is fetched,
 nobody is asked, and the run says so:
 

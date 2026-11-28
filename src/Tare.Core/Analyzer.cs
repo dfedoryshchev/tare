@@ -138,13 +138,26 @@ public static class Analyzer
     /// <see cref="GroundingSignal"/> documents: a link is enough to be counted grounded, and
     /// this is the only layer that reads what is on the other end of it.
     /// <para>
+    /// A footnote marker in the sentence counts the same as the URL its definition names: the
+    /// writer attached that reference to that sentence just as deliberately, and the marker's
+    /// span is what the citation carries, so a finding lands on the claim. A definition line
+    /// is a reference entry, so nothing on it is paired as though it were prose, and a marker
+    /// repeated in one sentence is asked about once.
+    /// </para>
+    /// <para>
     /// Pairs come back in document order, because a verifier's call budget is spent in the
     /// order it is asked and a run that exhausts one should truncate reproducibly.
     /// </para>
     /// </summary>
     private static IReadOnlyList<(Claim Claim, Citation Citation)> Cited(string source)
     {
-        var citations = CitationExtractor.Extract(source);
+        var footnotes = CitationExtractor.ExtractFootnotes(source);
+        var markers = footnotes.Markers.ToHashSet();
+        var citations = CitationExtractor.Extract(source)
+            .Where(citation => !footnotes.InDefinition(citation))
+            .Concat(footnotes.Markers)
+            .OrderBy(citation => citation.StartChar)
+            .ToList();
         if (citations.Count == 0)
         {
             return [];
@@ -164,11 +177,13 @@ public static class Analyzer
             foreach (var result in GroundingSignal.Evaluate(block))
             {
                 var sentence = result.Claim.Sentence;
+                var asked = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var citation in citations)
                 {
                     if (citation.BlockIndex == block.Index
                         && citation.StartChar >= sentence.StartChar
-                        && citation.EndChar <= sentence.EndChar)
+                        && citation.EndChar <= sentence.EndChar
+                        && (asked.Add(citation.Url) || !markers.Contains(citation)))
                     {
                         pairs.Add((result.Claim, citation));
                     }

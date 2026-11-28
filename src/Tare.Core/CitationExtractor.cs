@@ -44,6 +44,85 @@ public static partial class CitationExtractor
         return citations;
     }
 
+    /// <summary>
+    /// Resolves footnote markers to the URLs their definitions name. Two shapes are read: a
+    /// footnote reference <c>[^id]</c> with a <c>[^id]:</c> definition, and a numbered reference
+    /// <c>[n]</c> with a <c>[n]:</c> or <c>[n] </c> entry at the start of a line. A definition
+    /// resolves to the first URL on its line; when one label is defined twice the first
+    /// definition wins, as it does for markdown link references.
+    /// <para>
+    /// A marker with no definition, or a definition with no URL, resolves to nothing, and
+    /// fenced code is skipped in both directions. HTML <c>&lt;sup&gt;</c> markers are not read.
+    /// </para>
+    /// </summary>
+    public static FootnoteReferences ExtractFootnotes(string source)
+    {
+        var blocks = MarkdownBlocker.Parse(source).Where(b => b.Kind != BlockKind.CodeFence).ToList();
+        var targets = new Dictionary<string, string>(StringComparer.Ordinal);
+        var definitions = new List<(int StartChar, int EndChar)>();
+
+        foreach (var block in blocks)
+        {
+            var lineStart = 0;
+            while (lineStart <= block.Text.Length)
+            {
+                var newline = block.Text.IndexOf('\n', lineStart);
+                var lineEnd = newline < 0 ? block.Text.Length : newline;
+                var line = block.Text[lineStart..lineEnd];
+
+                if (DefinitionRule().Match(line) is { Success: true } definition)
+                {
+                    definitions.Add((block.StartChar + lineStart, block.StartChar + lineEnd));
+                    var url = UrlRule().Match(line, definition.Length);
+                    if (url.Success)
+                    {
+                        targets.TryAdd(definition.Groups["label"].Value,
+                            url.Value.TrimEnd(TrailingPunctuation.ToCharArray()));
+                    }
+                }
+
+                if (newline < 0)
+                {
+                    break;
+                }
+
+                lineStart = newline + 1;
+            }
+        }
+
+        var markers = new List<Citation>();
+        if (targets.Count == 0)
+        {
+            return new FootnoteReferences(markers, definitions);
+        }
+
+        foreach (var block in blocks)
+        {
+            foreach (Match match in MarkerRule().Matches(block.Text))
+            {
+                var start = block.StartChar + match.Index;
+                var end = start + match.Length;
+                if (definitions.Any(d => start >= d.StartChar && end <= d.EndChar)
+                    || !targets.TryGetValue(match.Groups["label"].Value, out var url))
+                {
+                    continue;
+                }
+
+                markers.Add(new Citation(url, block.Index, start, end));
+            }
+        }
+
+        return new FootnoteReferences(markers, definitions);
+    }
+
+    // The label keeps its caret, so [^1] and [1] stay separate namespaces as they are in markdown.
+    [GeneratedRegex(@"^[ \t]{0,3}\[(?<label>\^[^\]\s]+|\d+)\](?::|[ \t])")]
+    private static partial Regex DefinitionRule();
+
+    // A marker followed by "(" is the text of an inline link, whose URL is already in the prose.
+    [GeneratedRegex(@"\[(?<label>\^[^\]\s]+|\d+)\](?![(:])")]
+    private static partial Regex MarkerRule();
+
     // http(s) only: those are the schemes a checker can resolve. The excluded characters are
     // the markdown delimiters a URL is usually wrapped in, so the match stops at the closing
     // paren of a link target or the closing angle bracket of an autolink.

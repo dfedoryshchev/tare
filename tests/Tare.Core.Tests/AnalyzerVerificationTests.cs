@@ -293,6 +293,146 @@ public class AnalyzerVerificationTests
         Assert.Contains("the page says the drop did not happen", added.Message);
     }
 
+    [Fact]
+    public async Task A_footnoted_claim_is_asked_about_the_url_its_definition_names()
+    {
+        const string draft =
+            "Error rates dropped 40% in the first week.[^1]\n\n" +
+            "[^1]: https://example.org/incidents\n";
+        var verifier = new Answering(ClaimSupport.Unknown);
+
+        await Analyzer.AnalyzeAsync(draft, verifier);
+
+        var pair = Assert.Single(verifier.Asked);
+        Assert.Equal("https://example.org/incidents", pair.Url);
+        Assert.StartsWith("Error rates dropped 40%", pair.Claim);
+    }
+
+    [Theory]
+    [InlineData("[1]: https://example.org/incidents")]
+    [InlineData("[1] https://example.org/incidents")]
+    [InlineData("[1] Incident review, https://example.org/incidents")]
+    public async Task A_numbered_reference_resolves_to_its_reference_list_entry(string entry)
+    {
+        var draft =
+            "Error rates dropped 40% in the first week [1].\n\n" +
+            "## References\n\n" +
+            entry + "\n";
+        var verifier = new Answering(ClaimSupport.Unknown);
+
+        await Analyzer.AnalyzeAsync(draft, verifier);
+
+        var pair = Assert.Single(verifier.Asked);
+        Assert.Equal("https://example.org/incidents", pair.Url);
+        Assert.StartsWith("Error rates dropped 40%", pair.Claim);
+    }
+
+    [Fact]
+    public async Task A_contradicted_footnote_is_reported_on_the_claim_not_on_the_definition()
+    {
+        const string draft =
+            "# Rollout\n\n" +
+            "Error rates dropped 40% in the first week.[^ops]\n\n" +
+            "[^ops]: The incident review, https://example.org/incidents\n";
+        var deterministic = Analyzer.Analyze(draft);
+
+        var verified = await Analyzer.AnalyzeAsync(draft, new Answering(ClaimSupport.Contradicted));
+
+        Assert.Equal(deterministic.Score, verified.Score);
+        Assert.Equal(deterministic.Band, verified.Band);
+        var added = Verification(verified);
+        Assert.Contains("contradicts", added.Message);
+        Assert.Contains("https://example.org/incidents", added.Message);
+        Assert.Equal("[^ops]", draft.Substring(added.StartChar, added.EndChar - added.StartChar));
+        Assert.Equal(3, added.StartLine);
+    }
+
+    [Fact]
+    public async Task A_definition_line_is_never_asked_about_as_a_claim()
+    {
+        // The line names a number and carries a URL, which is every condition the inline
+        // pairing looks for; it is still a reference entry, not prose asserting anything.
+        const string draft =
+            "Churn fell 12% over the quarter [1].\n\n" +
+            "[1]: https://example.org/churn - churn fell 12% over the quarter\n";
+        var verifier = new Answering(ClaimSupport.Unknown);
+
+        await Analyzer.AnalyzeAsync(draft, verifier);
+
+        var pair = Assert.Single(verifier.Asked);
+        Assert.StartsWith("Churn fell 12%", pair.Claim);
+    }
+
+    [Fact]
+    public async Task A_marker_with_no_definition_asks_nobody()
+    {
+        var verifier = new Answering(ClaimSupport.Unknown);
+
+        await Analyzer.AnalyzeAsync("Churn fell 12% over the quarter.[^2]\n", verifier);
+
+        Assert.Empty(verifier.Asked);
+    }
+
+    [Fact]
+    public async Task A_definition_inside_a_code_fence_resolves_nothing()
+    {
+        const string draft =
+            "Churn fell 12% over the quarter.[^1]\n\n" +
+            "```\n" +
+            "[^1]: https://example.org/churn\n" +
+            "```\n";
+        var verifier = new Answering(ClaimSupport.Unknown);
+
+        await Analyzer.AnalyzeAsync(draft, verifier);
+
+        Assert.Empty(verifier.Asked);
+    }
+
+    [Fact]
+    public async Task One_footnote_repeated_in_a_sentence_is_asked_about_once()
+    {
+        const string draft =
+            "Error rates dropped 40% [^1] and stayed down for a month [^1].\n\n" +
+            "[^1]: https://example.org/incidents\n";
+        var verifier = new Answering(ClaimSupport.Unknown);
+
+        await Analyzer.AnalyzeAsync(draft, verifier);
+
+        Assert.Single(verifier.Asked);
+    }
+
+    [Fact]
+    public async Task A_resolved_footnote_url_meets_the_same_fetch_policy_as_an_inline_one()
+    {
+        const string draft =
+            "Error rates dropped 40% in the first week.[^1]\n\n" +
+            "Churn fell 12% over the quarter.[^2]\n\n" +
+            "[^1]: https://example.org/incidents\n" +
+            "[^2]: http://169.254.169.254/latest/meta-data\n";
+        var pages = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(
+                "<p>Error rates fell in the first week.</p>", Encoding.UTF8, "text/html"),
+        });
+        var questions = new List<string>();
+        var api = new StubHandler(request =>
+        {
+            questions.Add(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(Answer("supported"), Encoding.UTF8, "application/json"),
+            };
+        });
+        var verifier = new ClaudeClaimVerifier(
+            new HttpClient(pages), new HttpClient(api), "local-test-key");
+
+        await Analyzer.AnalyzeAsync(draft, verifier);
+
+        var fetched = Assert.Single(pages.Requests);
+        Assert.Equal("example.org", fetched.RequestUri!.Host);
+        Assert.Contains("Error rates dropped 40%", Assert.Single(questions));
+    }
+
     /// <summary>One answer in the wire shape the service documents.</summary>
     private static string Answer(string verdict) =>
         JsonSerializer.Serialize(new
