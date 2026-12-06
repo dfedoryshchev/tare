@@ -10,4 +10,8 @@
     <ProjectReference Include="..\Tare.Core\Tare.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Tare.Core.Tests" />
+  </ItemGroup>
+
 </Project>

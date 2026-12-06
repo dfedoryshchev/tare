@@ -44,6 +44,9 @@ public sealed class CrossrefClaimSource : IClaimSource
     /// <summary>A registry lookup is a nicety too; it never gets to hang a run.</summary>
     private static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(10);
 
+    /// <summary>Enough hops for the usual shortener-then-canonical-url chain, not enough to loop.</summary>
+    private const int MaxRedirects = 5;
+
     private readonly HttpClient client;
     private readonly CrossrefOptions options;
 
@@ -66,9 +69,18 @@ public sealed class CrossrefClaimSource : IClaimSource
     public static CrossrefClaimSource Create(TimeSpan? timeout = null, CrossrefOptions? options = null)
     {
         var settings = options ?? CrossrefOptions.Default;
-        var configured = new HttpClient { Timeout = timeout ?? DefaultTimeout };
+        return new CrossrefClaimSource(NewClient(timeout, settings), settings);
+    }
+
+    internal static HttpClient NewClient(TimeSpan? timeout, CrossrefOptions settings)
+    {
+        // The transport would follow redirects without asking CitationPolicy again. The chain
+        // is walked in Follow instead, where the policy sees every hop.
+        var handler = new SocketsHttpHandler { AllowAutoRedirect = false };
+
+        var configured = new HttpClient(handler) { Timeout = timeout ?? DefaultTimeout };
         configured.DefaultRequestHeaders.UserAgent.ParseAdd(UserAgent(settings));
-        return new CrossrefClaimSource(configured, settings);
+        return configured;
     }
 
     public async Task<CitationCheck> CheckAsync(Citation citation, CancellationToken cancellationToken = default)
@@ -91,11 +103,13 @@ public sealed class CrossrefClaimSource : IClaimSource
             {
                 await PaceAsync(cancellationToken);
 
-                using var request = new HttpRequestMessage(HttpMethod.Get, target);
-                request.Headers.UserAgent.ParseAdd(UserAgent(options));
+                var (found, hopRefusal) = await Follow(target, cancellationToken);
+                if (found is null)
+                {
+                    return new CitationCheck(citation, CitationStatus.Skipped, "not fetched: " + hopRefusal);
+                }
 
-                using var response = await client.SendAsync(
-                    request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                using var response = found;
 
                 if (response.StatusCode != HttpStatusCode.TooManyRequests)
                 {
@@ -132,6 +146,64 @@ public sealed class CrossrefClaimSource : IClaimSource
             return new CitationCheck(citation, CitationStatus.Unreachable, "no response: " + failure.Message);
         }
     }
+
+    /// <summary>
+    /// Walks the redirect chain a hop at a time so <see cref="CitationPolicy"/> gets a say at
+    /// every one of them. Returns the response the chain came to rest on, or the policy's
+    /// reason for declining a hop - in which case nothing was sent to that target. The walk
+    /// gives up after <see cref="MaxRedirects"/> hops and hands back whatever it is holding,
+    /// which is still a redirect and so is never read as an answer about the work.
+    /// </summary>
+    private async Task<(HttpResponseMessage? Response, string? Refusal)> Follow(
+        Uri target, CancellationToken cancellationToken)
+    {
+        var current = target;
+        var response = await Send(current, cancellationToken);
+
+        for (var hop = 0; hop < MaxRedirects; hop++)
+        {
+            if (NextHop(response, current) is not { } next)
+            {
+                break;
+            }
+
+            if (CitationPolicy.Reject(next.AbsoluteUri) is { } refusal)
+            {
+                response.Dispose();
+                return (null, refusal);
+            }
+
+            // A redirect out of https into http would finish the chain in the clear, so the
+            // walk stops on the redirect rather than following it down.
+            if (current.Scheme == Uri.UriSchemeHttps && next.Scheme != Uri.UriSchemeHttps)
+            {
+                break;
+            }
+
+            response.Dispose();
+            current = next;
+            response = await Send(current, cancellationToken);
+        }
+
+        return (response, null);
+    }
+
+    private static Uri? NextHop(HttpResponseMessage response, Uri from) =>
+        IsRedirect(response.StatusCode)
+        && response.Headers.Location is { } location
+        && Uri.TryCreate(from, location, out var next)
+            ? next
+            : null;
+
+    private Task<HttpResponseMessage> Send(Uri url, CancellationToken cancellationToken)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.UserAgent.ParseAdd(UserAgent(options));
+        return client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+    }
+
+    private static bool IsRedirect(HttpStatusCode status) =>
+        (int)status is 300 or 301 or 302 or 303 or 307 or 308;
 
     /// <summary>
     /// Holds every lookup to <see cref="CrossrefOptions.MinInterval"/> apart. The wait is

@@ -29,7 +29,9 @@ public sealed class HttpClaimSource(HttpClient client) : IClaimSource
     /// in the transport, and an honest user agent so a maintainer reading their logs can tell
     /// what this traffic is.
     /// </summary>
-    public static HttpClaimSource Create(TimeSpan? timeout = null)
+    public static HttpClaimSource Create(TimeSpan? timeout = null) => new(NewClient(timeout));
+
+    internal static HttpClient NewClient(TimeSpan? timeout)
     {
         // The transport would follow redirects without asking CitationPolicy again, which is
         // how a public URL that 302s to a link-local address gets fetched anyway. The chain is
@@ -38,7 +40,7 @@ public sealed class HttpClaimSource(HttpClient client) : IClaimSource
 
         var configured = new HttpClient(handler) { Timeout = timeout ?? DefaultTimeout };
         configured.DefaultRequestHeaders.UserAgent.ParseAdd("tare/0.1 (+citation-check)");
-        return new HttpClaimSource(configured);
+        return configured;
     }
 
     public async Task<CitationCheck> CheckAsync(Citation citation, CancellationToken cancellationToken = default)

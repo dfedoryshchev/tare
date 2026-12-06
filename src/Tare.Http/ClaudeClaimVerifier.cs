@@ -140,6 +140,14 @@ public sealed partial class ClaudeClaimVerifier(
     {
         var settings = options ?? ClaudeVerifierOptions.Default;
 
+        var caller = new HttpClient { Timeout = DefaultAnswerTimeout };
+
+        return new ClaudeClaimVerifier(
+            NewFetcher(timeout), caller, Environment.GetEnvironmentVariable(KeyVariable), settings);
+    }
+
+    internal static HttpClient NewFetcher(TimeSpan? timeout)
+    {
         // The transport would follow redirects without asking CitationPolicy again, which is
         // how a public URL that 302s to a link-local address gets fetched anyway. The chain is
         // walked in Follow instead, where the policy sees every hop.
@@ -147,11 +155,7 @@ public sealed partial class ClaudeClaimVerifier(
 
         var fetcher = new HttpClient(handler) { Timeout = timeout ?? DefaultSourceTimeout };
         fetcher.DefaultRequestHeaders.UserAgent.ParseAdd("tare/0.1 (+citation-check)");
-
-        var caller = new HttpClient { Timeout = DefaultAnswerTimeout };
-
-        return new ClaudeClaimVerifier(
-            fetcher, caller, Environment.GetEnvironmentVariable(KeyVariable), settings);
+        return fetcher;
     }
 
     public async Task<ClaimVerification> VerifyAsync(

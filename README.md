@@ -293,7 +293,7 @@ The tool exists to catch claims that outrun their evidence, so here are its own.
   is advisory and cannot move a score.
 - **The URL filter is a pure check on the URL.** It cannot see a DNS resolution, so a public
   hostname that resolves to a private address passes it.
-- **Both fetchers walk the redirect chain themselves rather than leaving it to the transport.**
+- **Every fetcher (URL, DOI lookup, claim verifier) walks the redirect chain themselves rather than leaving it to the transport.**
   The filter is re-applied at every hop, so a public URL that redirects to a private address is
   refused at the hop that names it.
 - **The CLI wires the support question and nothing else.** The adapters that answer whether a
